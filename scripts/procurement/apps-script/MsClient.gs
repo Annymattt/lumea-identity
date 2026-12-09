@@ -25,24 +25,82 @@ function msBuildUrl_(path, query) {
   return url;
 }
 
-function msGet_(path, query) {
-  var res = UrlFetchApp.fetch(msBuildUrl_(path, query), {
-    method: 'get',
-    headers: msAuthHeaders_(),
-    muteHttpExceptions: true,
-  });
-  return msParseFetchResponse_(res, path);
+function msRetryBaseMs_() {
+  return Number(PROC_CONFIG.MS_RETRY_BASE_MS) || 400;
+}
+
+function msRetryMaxMs_() {
+  return Number(PROC_CONFIG.MS_RETRY_MAX_MS) || 8000;
+}
+
+function msMaxRetries_() {
+  return Number(PROC_CONFIG.MS_MAX_RETRIES) || 8;
+}
+
+function msSerialSleepMs_() {
+  return Number(PROC_CONFIG.MS_SERIAL_SLEEP_MS) || 120;
+}
+
+function msBackoffSleep_(attempt) {
+  var base = msRetryBaseMs_();
+  var cap = msRetryMaxMs_();
+  var ms = Math.min(cap, base * Math.pow(2, Math.max(0, attempt)));
+  // небольшой джиттер, чтобы не долбить API синхронно
+  ms += Math.floor(Math.random() * 150);
+  Utilities.sleep(ms);
+}
+
+/** 429 или тело с code 1073 («одновременное количество запросов»). */
+function msIsConcurrencyLimited_(httpCode, bodyText) {
+  if (httpCode === 429) return true;
+  var t = String(bodyText || '');
+  if (t.indexOf('"code":1073') >= 0 || t.indexOf('"code": 1073') >= 0) {
+    return true;
+  }
+  if (t.indexOf('одновременн') >= 0) return true;
+  return false;
 }
 
 function msParseFetchResponse_(res, pathHint) {
   var code = res.getResponseCode();
   var body = res.getContentText();
   if (code >= 300) {
-    throw new Error(
+    var err = new Error(
       'MS ' + code + ' ' + (pathHint || '') + ': ' + body.slice(0, 300)
     );
+    err.msHttpCode = code;
+    err.msBody = body;
+    err.msRateLimited = msIsConcurrencyLimited_(code, body);
+    throw err;
   }
   return JSON.parse(body);
+}
+
+/**
+ * GET с retry/backoff на 429 и error 1073 (лимит одновременных запросов МС).
+ */
+function msGet_(path, query) {
+  var url = msBuildUrl_(path, query);
+  var lastErr = null;
+  var retries = msMaxRetries_();
+  for (var attempt = 0; attempt <= retries; attempt++) {
+    try {
+      var res = UrlFetchApp.fetch(url, {
+        method: 'get',
+        headers: msAuthHeaders_(),
+        muteHttpExceptions: true,
+      });
+      return msParseFetchResponse_(res, path);
+    } catch (err) {
+      lastErr = err;
+      if (err && err.msRateLimited && attempt < retries) {
+        msBackoffSleep_(attempt);
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr;
 }
 
 /** Параметры для UrlFetchApp.fetchAll */
@@ -55,17 +113,68 @@ function msFetchRequest_(path, query) {
   };
 }
 
-/** Параллельные GET пачками (иначе 6 мин на сотнях последовательных запросов). */
+/**
+ * Последовательные GET (без fetchAll) — для техкарт products/materials,
+ * где параллелизм даёт MS 429 / code 1073.
+ */
+function msFetchSerial_(requests) {
+  var out = [];
+  var gap = msSerialSleepMs_();
+  for (var i = 0; i < (requests || []).length; i++) {
+    var req = requests[i];
+    var lastErr = null;
+    var retries = msMaxRetries_();
+    var parsed = null;
+    for (var attempt = 0; attempt <= retries; attempt++) {
+      try {
+        var res = UrlFetchApp.fetch(req.url, {
+          method: req.method || 'get',
+          headers: req.headers || msAuthHeaders_(),
+          muteHttpExceptions: true,
+        });
+        parsed = msParseFetchResponse_(res, req.url);
+        lastErr = null;
+        break;
+      } catch (err) {
+        lastErr = err;
+        if (err && err.msRateLimited && attempt < retries) {
+          msBackoffSleep_(attempt);
+          continue;
+        }
+        throw err;
+      }
+    }
+    if (lastErr) throw lastErr;
+    out.push(parsed);
+    if (i + 1 < requests.length && gap > 0) Utilities.sleep(gap);
+  }
+  return out;
+}
+
+/**
+ * Маленькие пачки fetchAll + retry; при 429/1073 в пачке — добор
+ * провалившихся URL последовательно (без параллелизма).
+ */
 function msFetchAllBatched_(requests, batchSize) {
-  if (!batchSize) batchSize = 40;
+  if (!batchSize) batchSize = Number(PROC_CONFIG.MS_BATCH_SIZE) || 3;
+  if (batchSize > 5) batchSize = 5; // жёсткий потолок: иначе 1073
+  var sleepMs = Number(PROC_CONFIG.MS_BATCH_SLEEP_MS) || 250;
   var out = [];
   for (var i = 0; i < requests.length; i += batchSize) {
     var chunk = requests.slice(i, i + batchSize);
     var responses = UrlFetchApp.fetchAll(chunk);
     for (var j = 0; j < responses.length; j++) {
-      out.push(msParseFetchResponse_(responses[j], chunk[j].url));
+      var res = responses[j];
+      var code = res.getResponseCode();
+      var body = res.getContentText();
+      if (msIsConcurrencyLimited_(code, body)) {
+        // не валим всю пачку — один URL добираем серийно с backoff
+        out.push(msFetchSerial_([chunk[j]])[0]);
+      } else {
+        out.push(msParseFetchResponse_(res, chunk[j].url));
+      }
     }
-    if (i + batchSize < requests.length) Utilities.sleep(20);
+    if (i + batchSize < requests.length) Utilities.sleep(sleepMs);
   }
   return out;
 }
@@ -74,6 +183,7 @@ function msFetchAll_(path, query) {
   var rows = [];
   var offset = 0;
   var limit = 1000;
+  var pageSleep = Number(PROC_CONFIG.MS_PAGE_SLEEP_MS) || 80;
   query = query || {};
   while (true) {
     var q = {};
@@ -87,7 +197,7 @@ function msFetchAll_(path, query) {
     rows = rows.concat(chunk);
     if (chunk.length < limit) break;
     offset += limit;
-    Utilities.sleep(15);
+    Utilities.sleep(pageSleep);
   }
   return rows;
 }
@@ -287,6 +397,7 @@ function msFetchProcessingPlansByIds_(ids, metaPlans) {
     });
   }
 
+  // products/materials строго по одному: fetchAll → MS 429 / code 1073
   var reqs = [];
   uniq.forEach(function (id) {
     reqs.push(
@@ -302,7 +413,7 @@ function msFetchProcessingPlansByIds_(ids, metaPlans) {
       })
     );
   });
-  var results = msFetchAllBatched_(reqs, 40);
+  var results = msFetchSerial_(reqs);
   var detailed = [];
   for (var i = 0; i < uniq.length; i++) {
     var id = uniq[i];
@@ -359,29 +470,51 @@ function msAssortmentFromPos_(pos, cache) {
   return msResolveAssortment_(href, cache);
 }
 
-/** Resolve assortment href → { code, name } (cached). */
+/** Resolve assortment href → { code, name } (cached), с retry на 429/1073. */
 function msResolveAssortment_(href, cache) {
   if (!href) return { code: '', name: '' };
   // убрать query у href для ключа кэша
   var key = href.split('?')[0];
   if (cache[key]) return cache[key];
 
-  var res = UrlFetchApp.fetch(key, {
-    headers: {
-      Authorization: 'Bearer ' + msToken_(),
-      Accept: 'application/json;charset=utf-8',
-    },
-    muteHttpExceptions: true,
-  });
-  if (res.getResponseCode() >= 300) {
-    cache[key] = { code: '', name: '' };
-    return cache[key];
+  var lastErr = null;
+  var retries = msMaxRetries_();
+  for (var attempt = 0; attempt <= retries; attempt++) {
+    try {
+      var res = UrlFetchApp.fetch(key, {
+        headers: msAuthHeaders_(),
+        muteHttpExceptions: true,
+      });
+      var code = res.getResponseCode();
+      var body = res.getContentText();
+      if (msIsConcurrencyLimited_(code, body)) {
+        var lim = new Error('MS ' + code + ' assortment: ' + body.slice(0, 200));
+        lim.msRateLimited = true;
+        throw lim;
+      }
+      if (code >= 300) {
+        cache[key] = { code: '', name: '' };
+        return cache[key];
+      }
+      var data = JSON.parse(body);
+      cache[key] = {
+        code: data.code != null ? String(data.code) : '',
+        name: data.name || '',
+      };
+      return cache[key];
+    } catch (err) {
+      lastErr = err;
+      if (err && err.msRateLimited && attempt < retries) {
+        msBackoffSleep_(attempt);
+        continue;
+      }
+      if (err && err.msRateLimited) throw err;
+      cache[key] = { code: '', name: '' };
+      return cache[key];
+    }
   }
-  var data = JSON.parse(res.getContentText());
-  cache[key] = {
-    code: data.code != null ? String(data.code) : '',
-    name: data.name || '',
-  };
+  if (lastErr) throw lastErr;
+  cache[key] = { code: '', name: '' };
   return cache[key];
 }
 
@@ -404,7 +537,10 @@ function msFetchSuppliersForCodes_(codes) {
       limit: 1,
     });
   });
-  var results = msFetchAllBatched_(reqs, 40);
+  var results = msFetchAllBatched_(
+    reqs,
+    Number(PROC_CONFIG.MS_BATCH_SIZE) || 3
+  );
   for (var i = 0; i < list.length; i++) {
     try {
       var data = results[i];

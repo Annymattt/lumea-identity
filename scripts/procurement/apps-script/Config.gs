@@ -11,6 +11,15 @@ var PROC_CONFIG = {
   BUFFER: 1.1,
   TURNOVER_DAYS: 90,
   MS_BASE: 'https://api.moysklad.ru/api/remap/1.2',
+  // лимиты МС: 429 / error 1073 = слишком много одновременных запросов
+  MS_MAX_RETRIES: 8,
+  MS_RETRY_BASE_MS: 400,
+  MS_RETRY_MAX_MS: 8000,
+  MS_SERIAL_SLEEP_MS: 120,
+  MS_PAGE_SLEEP_MS: 80,
+  // fetchAll только для «безопасных» пачек (поставщики и т.п.)
+  MS_BATCH_SIZE: 3,
+  MS_BATCH_SLEEP_MS: 250,
   // авто-исключения по подстроке названия (нижний регистр)
   NAME_SKIP: ['фулфилмент', 'fulfillment', 'фулфимент'],
   // авто-исключения по подстроке поставщика

@@ -47,6 +47,31 @@ var PROC_CONFIG = {
       pathMustContain: 'Подарочные наборы',
     },
   ],
+  // склады МС для колонок остатков на «Состав наборы»
+  // free = stock − reserve (не quantity / не ожидание inTransit)
+  GIFT_SET_WAREHOUSES: {
+    'КМФ': {
+      storeName: 'Космедфарм',
+      columnHeader: 'Остаток КМФ',
+    },
+    'Павловское': {
+      storeName: 'Павловское',
+      columnHeader: 'Остаток Павловское',
+    },
+  },
+  SOSTAV_SETS_COLS: {
+    ARTICLE: 1,
+    SET_NAME: 2,
+    STM: 3,
+    PLAN: 4,
+    GP_CODE: 5,
+    GP_NAME: 6,
+    COMPONENT: 7,
+    CODE: 8, // H — код комплектующей
+    NORM: 9,
+    STOCK_PAV: 10, // Остаток Павловское
+    STOCK_KMF: 11, // Остаток КМФ
+  },
   // коды → лист «Исключения» (меню «Засеять исключения и убрать с Закупки»)
   EXCLUSION_SEED_CODES: [
     '408586351',

@@ -216,7 +216,7 @@ function scoreGiftSetPlanName_(planName, setNum, stmKey) {
 function writeSostavSetsHeaders_() {
   var sh = SpreadsheetApp.getActive().getSheetByName(PROC_CONFIG.SHEETS.SOSTAV_SETS);
   sh.clear();
-  sh.getRange(1, 1, 1, 9).setValues([
+  sh.getRange(1, 1, 1, 11).setValues([
     [
       'Артикул набора',
       'Название набора',
@@ -227,6 +227,8 @@ function writeSostavSetsHeaders_() {
       'Комплектующая',
       'Код комплектующей',
       'Норма на 1 шт',
+      'Остаток Павловское',
+      'Остаток КМФ',
     ],
   ]);
   sh.setFrozenRows(1);
@@ -236,6 +238,7 @@ function writeSostavSetsHeaders_() {
  * Пишет «Состав наборы». A–F (набор/СТМ/техкарта/ГП) только в первой
  * строке блока набор+СТМ+техкарта+ГП; комплектующие G–I в каждой строке.
  * Dual-STM: два блока подряд с разным «СТМ сборки» (КМФ / Павловское).
+ * Колонки J–K (остатки по складам) заполняет fillGiftSetWarehouseStock_.
  */
 function writeSostavSets_(rows) {
   writeSostavSetsHeaders_();
@@ -263,10 +266,105 @@ function writeSostavSets_(rows) {
       r.component || '',
       r.componentCode || '',
       r.norm,
+      '', // Остаток Павловское — fillGiftSetWarehouseStock_
+      '', // Остаток КМФ
     ]);
   }
-  sh.getRange(2, 1, values.length, 9).setValues(values);
+  sh.getRange(2, 1, values.length, 11).setValues(values);
   sh.getRange(2, 1, values.length, 6).setVerticalAlignment('middle');
+}
+
+/** Гарантирует заголовки колонок остатков (если пользователь добавил вручную — ок). */
+function ensureSostavSetsStockHeaders_() {
+  var sh = SpreadsheetApp.getActive().getSheetByName(PROC_CONFIG.SHEETS.SOSTAV_SETS);
+  if (!sh) return null;
+  var lastCol = Math.max(sh.getLastColumn(), 1);
+  var header = sh.getRange(1, 1, 1, lastCol).getValues()[0];
+  var colPav = findHeaderCol_(header, ['остаток павловское']);
+  var colKmf = findHeaderCol_(header, ['остаток кмф']);
+  var nextCol = lastCol; // 1-based append pointer
+  if (colPav < 0) {
+    nextCol++;
+    colPav = nextCol - 1;
+    sh.getRange(1, nextCol).setValue('Остаток Павловское');
+  }
+  if (colKmf < 0) {
+    nextCol++;
+    colKmf = nextCol - 1;
+    sh.getRange(1, nextCol).setValue('Остаток КМФ');
+  }
+  // перечитать шапку после возможного append
+  lastCol = Math.max(sh.getLastColumn(), nextCol, colPav + 1, colKmf + 1);
+  header = sh.getRange(1, 1, 1, lastCol).getValues()[0];
+  colPav = findHeaderCol_(header, ['остаток павловское']);
+  colKmf = findHeaderCol_(header, ['остаток кмф']);
+  var colCode = findHeaderCol_(header, ['код комплектующей']);
+  if (colCode < 0) colCode = (PROC_CONFIG.SOSTAV_SETS_COLS.CODE || 8) - 1;
+  var colStm = findHeaderCol_(header, ['стм сборки', 'стм']);
+  if (colStm < 0) colStm = (PROC_CONFIG.SOSTAV_SETS_COLS.STM || 3) - 1;
+  return { sh: sh, colPav: colPav, colKmf: colKmf, colCode: colCode, colStm: colStm };
+}
+
+/**
+ * Заполняет «Остаток Павловское» / «Остаток КМФ» по коду комплектующей (H)
+ * и СТМ сборки строки: только нужный склад; free = stock − reserve.
+ * @returns {{ filled: number, blanked: number, missingStores: string[] }}
+ */
+function fillGiftSetWarehouseStock_() {
+  var cols = ensureSostavSetsStockHeaders_();
+  if (!cols) return { filled: 0, blanked: 0, missingStores: ['лист отсутствует'] };
+  var sh = cols.sh;
+  var last = sh.getLastRow();
+  if (last < 2) return { filled: 0, blanked: 0, missingStores: [] };
+
+  var stockPack = msFetchGiftSetWarehouseFreeStock_();
+  var pavMap = stockPack.byStmKey['Павловское'] || {};
+  var kmfMap = stockPack.byStmKey['КМФ'] || {};
+
+  var width = Math.max(sh.getLastColumn(), cols.colPav + 1, cols.colKmf + 1);
+  var data = sh.getRange(2, 1, last, width).getValues();
+  var filled = 0;
+  var blanked = 0;
+  var curStm = '';
+
+  for (var i = 0; i < data.length; i++) {
+    var stmCell = String(data[i][cols.colStm] || '').trim();
+    if (stmCell) curStm = stmCell;
+    var code = String(data[i][cols.colCode] || '').trim();
+    var stms = parseAssemblyStms_(curStm);
+    var wantPav = false;
+    var wantKmf = false;
+    stms.forEach(function (s) {
+      if (s.key === 'Павловское') wantPav = true;
+      if (s.key === 'КМФ') wantKmf = true;
+    });
+    // если СТМ не распознан — не трогаем остатки
+    if (!wantPav && !wantKmf) continue;
+
+    var pavVal = '';
+    var kmfVal = '';
+    if (wantPav) {
+      pavVal = code && pavMap[code] != null ? pavMap[code] : 0;
+      filled++;
+    } else {
+      blanked++;
+    }
+    if (wantKmf) {
+      kmfVal = code && kmfMap[code] != null ? kmfMap[code] : 0;
+      filled++;
+    } else {
+      blanked++;
+    }
+    data[i][cols.colPav] = pavVal;
+    data[i][cols.colKmf] = kmfVal;
+  }
+
+  sh.getRange(2, 1, data.length, width).setValues(data);
+  return {
+    filled: filled,
+    blanked: blanked,
+    missingStores: stockPack.missingStores || [],
+  };
 }
 
 function ensureExclusionsHeaders_() {

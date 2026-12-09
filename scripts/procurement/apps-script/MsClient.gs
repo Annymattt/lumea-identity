@@ -223,6 +223,70 @@ function msFetchStockByCode_() {
   return map;
 }
 
+/** Кэш href складов по имени (точное совпадение без регистра). */
+function msResolveStoreHrefByName_(storeName) {
+  var want = String(storeName || '')
+    .trim()
+    .toLowerCase();
+  if (!want) return '';
+  if (!msResolveStoreHrefByName_._cache) {
+    msResolveStoreHrefByName_._cache = {};
+    var rows = msFetchAll_('/entity/store', {});
+    rows.forEach(function (s) {
+      var n = String(s.name || '')
+        .trim()
+        .toLowerCase();
+      if (!n) return;
+      var href =
+        s.meta && s.meta.href ? String(s.meta.href).split('?')[0] : '';
+      if (href) msResolveStoreHrefByName_._cache[n] = href;
+    });
+  }
+  return msResolveStoreHrefByName_._cache[want] || '';
+}
+
+/**
+ * Остатки по одному складу: code → free (stock − reserve).
+ * Не использует quantity (там уже +inTransit / «ожидание»).
+ */
+function msFetchFreeStockByCodeForStore_(storeHref) {
+  var map = {};
+  if (!storeHref) return map;
+  var rows = msFetchAll_('/report/stock/all', {
+    stockMode: 'all',
+    filter: 'store=' + storeHref,
+  });
+  rows.forEach(function (r) {
+    var code = r.code != null ? String(r.code).trim() : '';
+    if (!code) return;
+    var stock = Number(r.stock) || 0;
+    var reserve = Number(r.reserve) || 0;
+    map[code] = stock - reserve;
+  });
+  return map;
+}
+
+/**
+ * Free-stock карты для складов подарочных наборов.
+ * @returns {{ byStmKey: Object.<string, Object.<string, number>>, missingStores: string[] }}
+ */
+function msFetchGiftSetWarehouseFreeStock_() {
+  var cfg = PROC_CONFIG.GIFT_SET_WAREHOUSES || {};
+  var byStmKey = {};
+  var missingStores = [];
+  Object.keys(cfg).forEach(function (stmKey) {
+    var w = cfg[stmKey] || {};
+    var href = msResolveStoreHrefByName_(w.storeName);
+    if (!href) {
+      missingStores.push(w.storeName || stmKey);
+      byStmKey[stmKey] = {};
+      return;
+    }
+    byStmKey[stmKey] = msFetchFreeStockByCodeForStore_(href);
+  });
+  return { byStmKey: byStmKey, missingStores: missingStores };
+}
+
 function msOutcomeQty_(r) {
   if (!r) return 0;
   if (r.outcome && typeof r.outcome === 'object' && r.outcome.quantity != null) {

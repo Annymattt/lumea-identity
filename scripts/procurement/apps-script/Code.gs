@@ -7,6 +7,7 @@ function onOpen() {
     .addItem('Только обороты (быстро)', 'updateTurnoverOnly')
     .addItem('Обновить поставщиков', 'updateSuppliersOnly')
     .addItem('Состав подарочных наборов', 'updateGiftSetComponents')
+    .addItem('Остатки наборов по складам', 'updateGiftSetWarehouseStock')
     .addItem('Заполнить строку по коду…', 'fillZakupkaRowPrompt')
     .addItem('Код в исключения…', 'addExclusionCodePrompt')
     .addItem('Засеять исключения и убрать с Закупки', 'seedExclusionsAndCleanZakupka')
@@ -96,6 +97,7 @@ function updateGiftSetComponents() {
   });
 
   writeSostavSets_(outRows);
+  var stockStats = fillGiftSetWarehouseStock_();
   var msg =
     'Наборы: ' +
     sets.length +
@@ -104,6 +106,10 @@ function updateGiftSetComponents() {
     ' → лист «' +
     PROC_CONFIG.SHEETS.SOSTAV_SETS +
     '».';
+  if (stockStats && stockStats.missingStores && stockStats.missingStores.length) {
+    msg +=
+      '\nСклады не найдены в МС: ' + stockStats.missingStores.join(', ');
+  }
   if (missing.length) {
     msg +=
       '\n\nНе сопоставлено (' +
@@ -111,6 +117,37 @@ function updateGiftSetComponents() {
       '):\n' +
       missing.slice(0, 12).join('\n');
     if (missing.length > 12) msg += '\n…';
+  }
+  SpreadsheetApp.getUi().alert(msg);
+}
+
+/**
+ * Только остатки на «Состав наборы»:
+ * «Остаток Павловское» / «Остаток КМФ» по коду комплектующей и СТМ сборки.
+ * Free stock = stock − reserve со складов МС «Павловское» и «Космедфарм».
+ */
+function updateGiftSetWarehouseStock() {
+  ensureSheets_();
+  var sh = SpreadsheetApp.getActive().getSheetByName(PROC_CONFIG.SHEETS.SOSTAV_SETS);
+  if (!sh || sh.getLastRow() < 2) {
+    SpreadsheetApp.getUi().alert(
+      'Лист «' +
+        PROC_CONFIG.SHEETS.SOSTAV_SETS +
+        '» пуст — сначала «Состав подарочных наборов».'
+    );
+    return;
+  }
+  var stats = fillGiftSetWarehouseStock_();
+  var msg =
+    'Остатки по складам обновлены на «' +
+    PROC_CONFIG.SHEETS.SOSTAV_SETS +
+    '».\nЯчеек с остатком: ' +
+    stats.filled +
+    ', очищено (чужой СТМ): ' +
+    stats.blanked +
+    '.';
+  if (stats.missingStores && stats.missingStores.length) {
+    msg += '\nСклады не найдены в МС: ' + stats.missingStores.join(', ');
   }
   SpreadsheetApp.getUi().alert(msg);
 }

@@ -261,7 +261,8 @@ function msFetchFreeStockByCodeForStore_(storeHref) {
     if (!code) return;
     var stock = Number(r.stock) || 0;
     var reserve = Number(r.reserve) || 0;
-    map[code] = stock - reserve;
+    // на лист «Состав наборы» отрицательный free stock пишем как 0
+    map[code] = Math.max(0, stock - reserve);
   });
   return map;
 }

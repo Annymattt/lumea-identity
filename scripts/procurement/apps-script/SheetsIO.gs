@@ -344,13 +344,13 @@ function fillGiftSetWarehouseStock_() {
     var pavVal = '';
     var kmfVal = '';
     if (wantPav) {
-      pavVal = code && pavMap[code] != null ? pavMap[code] : 0;
+      pavVal = code && pavMap[code] != null ? Math.max(0, Number(pavMap[code]) || 0) : 0;
       filled++;
     } else {
       blanked++;
     }
     if (wantKmf) {
-      kmfVal = code && kmfMap[code] != null ? kmfMap[code] : 0;
+      kmfVal = code && kmfMap[code] != null ? Math.max(0, Number(kmfMap[code]) || 0) : 0;
       filled++;
     } else {
       blanked++;

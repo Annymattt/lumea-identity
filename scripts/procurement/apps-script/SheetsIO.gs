@@ -69,6 +69,30 @@ function orderByDateUrgency_(orderByDate, today) {
   return null;
 }
 
+function sheetIsProtected_(name) {
+  var n = String(name || '').trim().toLowerCase();
+  if (!n) return false;
+  var list = PROC_CONFIG.PROTECTED_SHEETS || [];
+  for (var i = 0; i < list.length; i++) {
+    if (String(list[i] || '').trim().toLowerCase() === n) return true;
+  }
+  return false;
+}
+
+/** clear только для рабочих листов скрипта; защищённые — никогда. */
+function sheetClearWritable_(sh) {
+  if (!sh) return;
+  var name = sh.getName();
+  if (sheetIsProtected_(name)) {
+    throw new Error('Запрещено очищать защищённый лист «' + name + '»');
+  }
+  sh.clear();
+}
+
+/**
+ * Создаёт недостающие рабочие листы. Никогда не удаляет листы
+ * и не трогает PROTECTED_SHEETS (в т.ч. «План закупки наборы»).
+ */
 function ensureSheets_() {
   var ss = SpreadsheetApp.getActive();
   [
@@ -79,9 +103,14 @@ function ensureSheets_() {
     PROC_CONFIG.SHEETS.EXCLUSIONS,
     PROC_CONFIG.SHEETS.SOSTAV_SETS,
   ].forEach(function (name) {
+    if (sheetIsProtected_(name)) return; // на всякий случай не «создаём поверх»
     if (!ss.getSheetByName(name)) ss.insertSheet(name);
   });
   ensureExclusionsHeaders_();
+}
+
+function zakupkaWidth_() {
+  return Number(PROC_CONFIG.ZAKUPKA_WIDTH) || 13;
 }
 
 function findHeaderCol_(headerRow, needles) {
@@ -215,7 +244,7 @@ function scoreGiftSetPlanName_(planName, setNum, stmKey) {
 
 function writeSostavSetsHeaders_() {
   var sh = SpreadsheetApp.getActive().getSheetByName(PROC_CONFIG.SHEETS.SOSTAV_SETS);
-  sh.clear();
+  sheetClearWritable_(sh);
   sh.getRange(1, 1, 1, 11).setValues([
     [
       'Артикул набора',
@@ -439,8 +468,9 @@ function removeExcludedFromZakupka_() {
   var last = sh.getLastRow();
   if (last < 2) return 0;
   var C = PROC_CONFIG.ZAKUPKA_COLS;
+  var W = zakupkaWidth_();
   var ex = loadExclusions_();
-  var data = sh.getRange(2, 1, last, 12).getValues();
+  var data = sh.getRange(2, 1, last, W).getValues();
   var kept = [];
   var removed = 0;
   data.forEach(function (row) {
@@ -453,7 +483,7 @@ function removeExcludedFromZakupka_() {
   });
   writeZakupkaHeaders_();
   if (kept.length) {
-    sh.getRange(2, 1, kept.length, 12).setValues(kept);
+    sh.getRange(2, 1, kept.length, W).setValues(kept);
   }
   return removed;
 }
@@ -496,7 +526,7 @@ function shouldSkipForZakupka_(opts) {
 
 function writeSostavHeaders_() {
   var sh = SpreadsheetApp.getActive().getSheetByName(PROC_CONFIG.SHEETS.SOSTAV);
-  sh.clear();
+  sheetClearWritable_(sh);
   sh.getRange(1, 1, 1, 8).setValues([
     [
       'Техкарта',
@@ -548,12 +578,14 @@ function readManualZakupkaByCode_() {
   var map = {};
   if (last < 2) return map;
   var C = PROC_CONFIG.ZAKUPKA_COLS;
-  var data = sh.getRange(2, 1, last, C.LEAD_DAYS).getValues();
+  var W = zakupkaWidth_();
+  var data = sh.getRange(2, 1, last, W).getValues();
   data.forEach(function (row) {
     var code = String(row[C.CODE - 1] || '').trim();
     if (!code) return;
     map[code] = {
       supplier: row[C.SUPPLIER - 1] || '',
+      enoughUntil: row[C.ENOUGH_UNTIL - 1] || '',
       leadDays: row[C.LEAD_DAYS - 1] || '',
     };
   });
@@ -562,8 +594,8 @@ function readManualZakupkaByCode_() {
 
 function writeZakupkaHeaders_() {
   var sh = SpreadsheetApp.getActive().getSheetByName(PROC_CONFIG.SHEETS.ZAKUPKA);
-  sh.clear();
-  sh.getRange(1, 1, 1, 12).setValues([
+  sheetClearWritable_(sh);
+  sh.getRange(1, 1, 1, zakupkaWidth_()).setValues([
     [
       'Поставщик',
       'Комплектующая',
@@ -572,6 +604,7 @@ function writeZakupkaHeaders_() {
       'Расход 3 мес',
       'Средний/мес',
       'Доступно',
+      'Хватит до',
       'Ожидание',
       'Цель (3м+10%)',
       'К заказу',
@@ -585,9 +618,10 @@ function upsertZakupka_(components) {
   var manual = readManualZakupkaByCode_();
   writeZakupkaHeaders_();
   var today = new Date();
+  var C = PROC_CONFIG.ZAKUPKA_COLS;
   var values = components.map(function (c) {
-    var m = manual[c.code] || { supplier: '', leadDays: '' };
-    // поставщик из МС (карточка), срок — только ручной
+    var m = manual[c.code] || { supplier: '', enoughUntil: '', leadDays: '' };
+    // поставщик из МС (карточка); «Хватит до» и срок — только ручные
     var supplier = c.supplier || m.supplier || '';
     var monthly = (Number(c.turnover3m) || 0) / 3;
     var target = computeTarget_(c.turnover3m, PROC_CONFIG.BUFFER);
@@ -604,20 +638,21 @@ function upsertZakupka_(components) {
       orderQty: orderQty,
       today: today,
     });
-    return [
-      supplier,
-      c.name,
-      c.code,
-      c.stmProducts,
-      c.turnover3m,
-      monthly,
-      c.available,
-      c.inTransit,
-      target,
-      orderQty,
-      m.leadDays,
-      orderBy,
-    ];
+    var row = [];
+    row[C.SUPPLIER - 1] = supplier;
+    row[C.COMPONENT - 1] = c.name;
+    row[C.CODE - 1] = c.code;
+    row[C.STM_PRODUCTS - 1] = c.stmProducts;
+    row[C.TURNOVER_3M - 1] = c.turnover3m;
+    row[C.MONTHLY - 1] = monthly;
+    row[C.AVAILABLE - 1] = c.available;
+    row[C.ENOUGH_UNTIL - 1] = m.enoughUntil; // не затираем
+    row[C.IN_TRANSIT - 1] = c.inTransit;
+    row[C.TARGET - 1] = target;
+    row[C.ORDER_QTY - 1] = orderQty;
+    row[C.LEAD_DAYS - 1] = m.leadDays;
+    row[C.ORDER_BY - 1] = orderBy;
+    return row;
   });
   values.sort(function (a, b) {
     var s = String(a[0]).localeCompare(String(b[0]), 'ru');
@@ -627,7 +662,7 @@ function upsertZakupka_(components) {
   if (values.length) {
     SpreadsheetApp.getActive()
       .getSheetByName(PROC_CONFIG.SHEETS.ZAKUPKA)
-      .getRange(2, 1, values.length, 12)
+      .getRange(2, 1, values.length, zakupkaWidth_())
       .setValues(values);
   }
 }
@@ -658,7 +693,7 @@ function rebuildOrdersFromZakupka_() {
   var C = PROC_CONFIG.ZAKUPKA_COLS;
   var rows = [];
   if (last >= 2) {
-    var data = sh.getRange(2, 1, last, 12).getValues();
+    var data = sh.getRange(2, 1, last, zakupkaWidth_()).getValues();
     data.forEach(function (row) {
       var orderBy = row[C.ORDER_BY - 1];
       rows.push({
@@ -675,7 +710,7 @@ function rebuildOrdersFromZakupka_() {
   var comments = readOrdersCommentsByCode_();
   var out = buildSupplierOrderRows_(rows);
   var osh = SpreadsheetApp.getActive().getSheetByName(PROC_CONFIG.SHEETS.ORDERS);
-  osh.clear();
+  sheetClearWritable_(osh);
   osh.getRange(1, 1, 1, 8).setValues([
     [
       'Поставщик',

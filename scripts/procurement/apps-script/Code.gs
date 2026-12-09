@@ -385,7 +385,7 @@ function addExclusionCodePrompt() {
 /**
  * Быстро: остатки (доступно/ожидание) + обороты → пересчёт к заказу → «Заказы».
  * Без техкарт и поставщиков — укладывается в лимит 6 мин.
- * Срок (дн) и комментарии на заказах не трогает.
+ * «Хватит до», срок (дн) и комментарии на заказах не трогает.
  */
 function updateStockAndOrders() {
   ensureSheets_();
@@ -397,7 +397,8 @@ function updateStockAndOrders() {
   }
 
   var C = PROC_CONFIG.ZAKUPKA_COLS;
-  var data = sh.getRange(2, 1, last, 12).getValues();
+  var W = zakupkaWidth_();
+  var data = sh.getRange(2, 1, last, W).getValues();
   var stock = msFetchStockByCode_();
   var turnoverMaps = fetchTurnoverForUpdate_(false);
   var today = new Date();
@@ -434,9 +435,10 @@ function updateStockAndOrders() {
     data[i][C.TARGET - 1] = target;
     data[i][C.ORDER_QTY - 1] = orderQty;
     data[i][C.ORDER_BY - 1] = orderBy;
+    // C.ENOUGH_UNTIL (H «Хватит до») не трогаем
   }
 
-  sh.getRange(2, 1, data.length, 12).setValues(data);
+  sh.getRange(2, 1, data.length, W).setValues(data);
   rebuildOrdersFromZakupka_();
   var st = turnoverMaps.stats;
   SpreadsheetApp.getUi().alert(
@@ -452,7 +454,7 @@ function updateStockAndOrders() {
 
 /**
  * Быстро: только расход/цель/к заказу (остатки не трогает).
- * Срок (дн) не трогает.
+ * «Хватит до» и срок (дн) не трогает.
  */
 function updateTurnoverOnly() {
   ensureSheets_();
@@ -464,7 +466,8 @@ function updateTurnoverOnly() {
   }
 
   var C = PROC_CONFIG.ZAKUPKA_COLS;
-  var data = sh.getRange(2, 1, last, 12).getValues();
+  var W = zakupkaWidth_();
+  var data = sh.getRange(2, 1, last, W).getValues();
   var turnoverMaps = fetchTurnoverForUpdate_(false);
   var today = new Date();
   var matched = 0;
@@ -499,7 +502,7 @@ function updateTurnoverOnly() {
     data[i][C.ORDER_BY - 1] = orderBy;
   }
 
-  sh.getRange(2, 1, data.length, 12).setValues(data);
+  sh.getRange(2, 1, data.length, W).setValues(data);
   rebuildOrdersFromZakupka_();
   var st = turnoverMaps.stats;
   SpreadsheetApp.getUi().alert(
@@ -515,7 +518,7 @@ function updateTurnoverOnly() {
   );
 }
 
-/** Диалог: заполнить D–J и L для одного кода (срок K не трогает). */
+/** Диалог: заполнить расчётные колонки для одного кода (H «Хватит до» и срок не трогает). */
 function fillZakupkaRowPrompt() {
   var ui = SpreadsheetApp.getUi();
   var res = ui.prompt(
@@ -533,8 +536,8 @@ function fillZakupkaRowPrompt() {
 }
 
 /**
- * Заполняет на «Закупка» для кода: D (СТМ/продукты), E–J, L.
- * A/B/C/K не затирает (поставщик, название, код, срок).
+ * Заполняет на «Закупка» для кода расчётные поля.
+ * Не затирает: поставщик/название/код, H «Хватит до», срок.
  */
 function fillZakupkaRowByCode_(code) {
   ensureSheets_();
@@ -543,7 +546,8 @@ function fillZakupkaRowByCode_(code) {
   if (last < 2) throw new Error('Лист «Закупка» пуст');
 
   var C = PROC_CONFIG.ZAKUPKA_COLS;
-  var data = sh.getRange(2, 1, last, 12).getValues();
+  var W = zakupkaWidth_();
+  var data = sh.getRange(2, 1, last, W).getValues();
   var rowIdx = -1;
   for (var i = 0; i < data.length; i++) {
     if (String(data[i][C.CODE - 1] || '').trim() === String(code)) {
@@ -587,8 +591,9 @@ function fillZakupkaRowByCode_(code) {
   data[rowIdx][C.TARGET - 1] = target;
   data[rowIdx][C.ORDER_QTY - 1] = orderQty;
   data[rowIdx][C.ORDER_BY - 1] = orderBy;
+  // ENOUGH_UNTIL / LEAD_DAYS не трогаем
 
-  sh.getRange(2, 1, data.length, 12).setValues(data);
+  sh.getRange(2, 1, data.length, W).setValues(data);
   rebuildOrdersFromZakupka_();
 
   SpreadsheetApp.getUi().alert(
@@ -627,7 +632,7 @@ function collectStmProductsForCode_(code) {
   return Object.keys(labels).join('; ');
 }
 
-/** Поставщик из карточки товара МС → колонка «Поставщик». Срок не трогает. */
+/** Поставщик из карточки товара МС → колонка «Поставщик». «Хватит до» и срок не трогает. */
 function updateSuppliersOnly() {
   ensureSheets_();
   var sh = SpreadsheetApp.getActive().getSheetByName(PROC_CONFIG.SHEETS.ZAKUPKA);
@@ -638,7 +643,8 @@ function updateSuppliersOnly() {
   }
 
   var C = PROC_CONFIG.ZAKUPKA_COLS;
-  var data = sh.getRange(2, 1, last, 12).getValues();
+  var W = zakupkaWidth_();
+  var data = sh.getRange(2, 1, last, W).getValues();
   var codes = [];
   for (var j = 0; j < data.length; j++) {
     var c0 = String(data[j][C.CODE - 1] || '').trim();
@@ -670,7 +676,7 @@ function updateSuppliersOnly() {
     );
   });
 
-  sh.getRange(2, 1, data.length, 12).setValues(data);
+  sh.getRange(2, 1, data.length, W).setValues(data);
   rebuildOrdersFromZakupka_();
   SpreadsheetApp.getUi().alert(
     'Поставщики обновлены из карточек МС.\nЗаполнено: ' +

@@ -8,6 +8,8 @@ var PROC_CONFIG = {
     SALES_PLAN_SETS: 'План продаж наборы',
     SOSTAV_SETS: 'Состав наборы',
   },
+  // эти листы скрипт никогда не удаляет и не clear()-ит (ensureSheets_ только создаёт свои)
+  PROTECTED_SHEETS: ['План закупки наборы', 'План продаж наборы'],
   BUFFER: 1.1,
   TURNOVER_DAYS: 90,
   MS_BASE: 'https://api.moysklad.ru/api/remap/1.2',
@@ -140,6 +142,8 @@ var PROC_CONFIG = {
     '408586342',
     '408585975', // больше не используется
   ],
+  // H «Хватит до» — ручная/пользовательская, скрипт не затирает (как срок)
+  ZAKUPKA_WIDTH: 13,
   ZAKUPKA_COLS: {
     SUPPLIER: 1,
     COMPONENT: 2,
@@ -148,11 +152,12 @@ var PROC_CONFIG = {
     TURNOVER_3M: 5,
     MONTHLY: 6,
     AVAILABLE: 7,
-    IN_TRANSIT: 8,
-    TARGET: 9,
-    ORDER_QTY: 10,
-    LEAD_DAYS: 11,
-    ORDER_BY: 12,
+    ENOUGH_UNTIL: 8, // «Хватит до»
+    IN_TRANSIT: 9,
+    TARGET: 10,
+    ORDER_QTY: 11,
+    LEAD_DAYS: 12,
+    ORDER_BY: 13,
   },
   ORDERS_COLS: {
     SUPPLIER: 1,
